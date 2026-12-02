@@ -1,0 +1,119 @@
+name: Build and Deploy Crypto PQC Mega Explorer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout script repository
+        uses: actions/checkout@v4
+
+      - name: Sparse-checkout 26 Classical & Post-Quantum Crypto Milestones
+        run: |
+          mkdir -p /tmp/repos
+          GH="github.com"
+          SSL_REPO="https://${GH}/openssl/openssl.git"
+          OQS_REPO="https://${GH}/open-quantum-safe/liboqs.git"
+          SOD_REPO="https://${GH}/jedisct1/libsodium.git"
+          PYC_REPO="https://${GH}/pyca/cryptography.git"
+          BOR_REPO="https://${GH}/google/boringssl.git"
+          RNG_REPO="https://${GH}/briansmith/ring.git"
+
+          pick_tag() {
+            git ls-remote --tags --refs "$1" "refs/tags/$2" | awk -F/ '{print $3}' | sort -V | head -n 1
+          }
+
+          clone_sparse() {
+            local REPO="$1" TAG="$2" DEST="$3"; shift 3
+            if [ -z "$TAG" ]; then
+              echo "Skipping empty tag for $DEST"
+              return 0
+            fi
+            git clone --depth 1 --filter=blob:none --sparse --branch "$TAG" "$REPO" "/tmp/repos/$DEST"
+            git -C "/tmp/repos/$DEST" sparse-checkout set --no-cone "$@"
+          }
+
+          # 1. OpenSSL (5 milestones)
+          for pair in \
+            "openssl-1.0.1:OpenSSL_1_0_1*" \
+            "openssl-1.0.2:OpenSSL_1_0_2*" \
+            "openssl-1.1.1:OpenSSL_1_1_1*" \
+            "openssl-3.0:openssl-3.0.*"; do
+            DIR="${pair%%:*}"; PAT="${pair##*:}"; TAG=$(pick_tag "$SSL_REPO" "$PAT")
+            clone_sparse "$SSL_REPO" "$TAG" "$DIR" crypto/evp ssl include/openssl
+          done
+          git clone --depth 1 --filter=blob:none --sparse "$SSL_REPO" "/tmp/repos/openssl-latest"
+          git -C "/tmp/repos/openssl-latest" sparse-checkout set --no-cone crypto/evp crypto/provider_core.c ssl include/openssl
+
+          # 2. liboqs Post-Quantum Crypto (5 milestones)
+          for pair in \
+            "liboqs-0.3.0:0.3.*" \
+            "liboqs-0.5.0:0.5.*" \
+            "liboqs-0.7.0:0.7.*" \
+            "liboqs-0.10.0:0.10.*"; do
+            DIR="${pair%%:*}"; PAT="${pair##*:}"; TAG=$(pick_tag "$OQS_REPO" "$PAT")
+            clone_sparse "$OQS_REPO" "$TAG" "$DIR" src/kem/kem.c src/kem/kem.h src/sig/sig.c src/sig/sig.h src/common
+          done
+          git clone --depth 1 --filter=blob:none --sparse "$OQS_REPO" "/tmp/repos/liboqs-latest"
+          git -C "/tmp/repos/liboqs-latest" sparse-checkout set --no-cone src/kem/kem.c src/kem/kem.h src/kem/ml_kem src/sig/sig.c src/sig/sig.h src/sig/ml_dsa src/common
+
+          # 3. libsodium (5 milestones)
+          for pair in \
+            "libsodium-1.0.0:1.0.0*" \
+            "libsodium-1.0.8:1.0.8*" \
+            "libsodium-1.0.12:1.0.12*" \
+            "libsodium-1.0.18:1.0.18*"; do
+            DIR="${pair%%:*}"; PAT="${pair##*:}"; TAG=$(pick_tag "$SOD_REPO" "$PAT")
+            clone_sparse "$SOD_REPO" "$TAG" "$DIR" src/libsodium/sodium src/libsodium/crypto_box src/libsodium/crypto_secretbox src/libsodium/crypto_aead src/libsodium/crypto_pwhash src/libsodium/include
+          done
+          git clone --depth 1 --filter=blob:none --sparse "$SOD_REPO" "/tmp/repos/libsodium-latest"
+          git -C "/tmp/repos/libsodium-latest" sparse-checkout set --no-cone src/libsodium/sodium src/libsodium/crypto_box src/libsodium/crypto_secretbox src/libsodium/crypto_aead src/libsodium/crypto_pwhash src/libsodium/include
+
+          # 4. pyca/cryptography (5 milestones)
+          for pair in "pyca-1.0:1.0*" "pyca-2.5:2.5*"; do
+            DIR="${pair%%:*}"; PAT="${pair##*:}"; TAG=$(pick_tag "$PYC_REPO" "$PAT")
+            clone_sparse "$PYC_REPO" "$TAG" "$DIR" src/cryptography/hazmat src/cryptography/x509
+          done
+          for pair in "pyca-35.0:35.0*" "pyca-41.0:41.0*"; do
+            DIR="${pair%%:*}"; PAT="${pair##*:}"; TAG=$(pick_tag "$PYC_REPO" "$PAT")
+            clone_sparse "$PYC_REPO" "$TAG" "$DIR" src/cryptography/x509 src/rust/src
+          done
+          git clone --depth 1 --filter=blob:none --sparse "$PYC_REPO" "/tmp/repos/pyca-latest"
+          git -C "/tmp/repos/pyca-latest" sparse-checkout set --no-cone src/cryptography/x509 src/rust/src
+
+          # 5. BoringSSL (3 milestones)
+          for pair in "boringssl-2017:fips-2017*" "boringssl-2021:fips-2021*"; do
+            DIR="${pair%%:*}"; PAT="${pair##*:}"; TAG=$(pick_tag "$BOR_REPO" "$PAT")
+            clone_sparse "$BOR_REPO" "$TAG" "$DIR" ssl crypto/evp include/openssl
+          done
+          git clone --depth 1 --filter=blob:none --sparse "$BOR_REPO" "/tmp/repos/boringssl-latest"
+          git -C "/tmp/repos/boringssl-latest" sparse-checkout set --no-cone ssl crypto/evp crypto/mlkem crypto/curve25519 include/openssl
+
+          # 6. ring Rust Crypto (3 milestones)
+          for pair in "ring-0.13:0.13.*" "ring-0.16:0.16.*"; do
+            DIR="${pair%%:*}"; PAT="${pair##*:}"; TAG=$(pick_tag "$RNG_REPO" "$PAT")
+            clone_sparse "$RNG_REPO" "$TAG" "$DIR" src
+          done
+          git clone --depth 1 --filter=blob:none --sparse "$RNG_REPO" "/tmp/repos/ring-latest"
+          git -C "/tmp/repos/ring-latest" sparse-checkout set --no-cone src
+
+      - name: Generate Multi-Version Clickable HTML
+        run: |
+          python3 build_html.py /tmp/repos /tmp/site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: /tmp/site
+
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4
